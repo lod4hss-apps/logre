@@ -1134,8 +1134,12 @@ def set_data_bundle(data_bundle: DataBundle | None) -> None:
     if data_bundle:
         try:
             data_bundle.load_model()
-        except (ConnectionError, Timeout):
-            deselect_bundle_after_endpoint_failure()
+        except (ConnectionError, Timeout) as err:
+            set_toast(
+                f"Could not load model for '{data_bundle.name}': endpoint temporarily unavailable. Selection preserved; retry when it responds.",
+                icon=":material/warning:",
+            )
+            print(f"[data_bundle] load_model connection failed: {err}")
         except Exception as err:
             set_toast(
                 f"Failed to load model for data bundle '{data_bundle.name}'.",

@@ -282,9 +282,8 @@ except HTTPError as err:
     st.toast("Unable to load this entity table", icon=":material/error:")
     print(message.replace("\n\n", "\n"))
 
-except (ConnectionError, Timeout):
-    state.deselect_bundle_after_endpoint_failure()
-    st.rerun()
+except (ConnectionError, Timeout) as err:
+    st.error(f"Endpoint temporarily unavailable. Data Bundle selection preserved. {err}")
 
 except Exception as err:
     st.toast("Unexpected error while loading table", icon=":material/error:")

@@ -372,6 +372,5 @@ except HTTPError as err:
     st.error(message)
     print(message.replace("\n\n", "\n"))
 
-except (ConnectionError, Timeout):
-    state.deselect_bundle_after_endpoint_failure()
-    st.rerun()
+except (ConnectionError, Timeout) as err:
+    st.error(f"Endpoint temporarily unavailable. Data Bundle selection preserved. {err}")
