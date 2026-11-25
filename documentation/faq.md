@@ -267,11 +267,13 @@ If some of these answer has a result, they will appear below the editor.
 
 ### Can I save a specific query?
 
-Logre lets you the possibility to save a query that you executed, so that you can again have it later.
+Logre lets you save a query so that you can use it again later.
 
 This can be useful when you do specific SPARQL requests often.
 
-Caution! You can only save a query after clicking on "Run", the save option won't be visible otherwise.
+You can save a query without running it first. Saved queries belong to the selected SPARQL endpoint and are shared by everyone using this Logre installation, not by Data Bundle or user account. Built-in examples and older saved queries are available as read-only shared queries; saving one makes an editable copy for the current endpoint.
+
+The endpoint queries are written to `sparql-queries.yaml` next to `logre-config.yaml`. With the provided Docker Compose setup, both files live in the persistent `/data` volume.
 
 ---
 

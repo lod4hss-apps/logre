@@ -64,7 +64,7 @@ HELP_TEXTS = {
         "Type part of the label and press Enter to filter the results."
     ),
     "sparql_editor.saved_query": (
-        "Select a saved query to load and run it instantly."
+        "Choose an endpoint query or a shared read-only example to edit and run."
         " [Can I save a specific query?](/documentation?section=can-i-save-a-specific-query)."
     ),
     "entity_card.raw_triples": (

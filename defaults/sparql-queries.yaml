@@ -1,7 +1,26 @@
-- - Default
-  - "SELECT *\nWHERE {\n    ?s ?p ?o .\n}\nLIMIT 10"
 - - List graphs
-  - "SELECT ?graph_uri (COUNT(*) AS ?triples_count)\nWHERE {\n  GRAPH ?graph_uri {\n\
-    \    ?s ?p ?o\n  }\n}\nGROUP BY ?graph_uri\nORDER BY DESC(?triples_count)"
-- - Delete all data
-  - DROP ALL
+  - |
+    SELECT ?graph_uri (COUNT(*) AS ?triples_count)
+    WHERE {
+      GRAPH ?graph_uri { ?s ?p ?o }
+    }
+    GROUP BY ?graph_uri
+    ORDER BY DESC(?triples_count)
+- - Explore classes
+  - |
+    SELECT DISTINCT ?graph ?class
+    WHERE {
+      { GRAPH ?graph { ?resource a ?class } }
+      UNION
+      { ?resource a ?class . BIND("default" AS ?graph) }
+    }
+    LIMIT 100
+- - Explore properties
+  - |
+    SELECT DISTINCT ?graph ?property
+    WHERE {
+      { GRAPH ?graph { ?subject ?property ?object } }
+      UNION
+      { ?subject ?property ?object . BIND("default" AS ?graph) }
+    }
+    LIMIT 100

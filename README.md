@@ -167,6 +167,7 @@ LOGRE_SPARQL_PASSWORD=secret
 Docker specifics:
 
 - `LOGRE_CONFIG_PATH` is set to `/data/logre-config.yaml` (persistent volume).
+- Saved SPARQL queries are stored per endpoint in `/data/sparql-queries.yaml` in the same volume; built-in examples remain available on every endpoint.
 - The config is templated from `docker/logre-config.yml` on first run only.
 - Data graph autoconfiguration runs automatically in Docker; in local runs it is opt-in via `LOGRE_AUTOCONFIGURE_GRAPH=1`.
 

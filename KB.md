@@ -27,7 +27,7 @@ Logre is a Streamlit-based client that connects to existing SPARQL endpoints (Je
 - The sidebar is injected by `components.menu.menu()` on most pages. It exposes navigation, data bundle selection, and contextual actions (find/create entity dialogs) that rely on the global state module.
 
 ### State, configuration, and persistence
-- `lib/state.py` wraps Streamlit's `session_state`. It memoizes the application version (`VERSION` file), loads YAML configuration from `logre-config.yaml` (or the bundled template in `docker/logre-config.yml`), and writes updates back to disk when prefixes, bundles, or saved queries change.
+- `lib/state.py` wraps Streamlit's `session_state`. It memoizes the application version (`VERSION` file), loads YAML configuration from `logre-config.yaml` (or the bundled template in `docker/logre-config.yml`), and writes prefix and bundle updates to disk. Endpoint-specific saved queries use `sparql-queries.yaml` alongside that configuration file.
 - The config location is resolved via `LOGRE_CONFIG_PATH` (highest priority), `LOGRE_CONFIG_HOME`, or OS-specific defaults (Linux `~/.config/logre/`, macOS `~/Library/Application Support/Logre/`, Windows `%APPDATA%\Logre\`).
 - Endpoint credentials and URLs may reference environment variables using `${VAR}` placeholders so secrets can live in `.env` or the environment.
 - Configuration drives:
@@ -93,7 +93,7 @@ Logre is a Streamlit-based client that connects to existing SPARQL endpoints (Je
 
 ### SPARQL Editor (`sparql-editor.py`)
 - Code editor widget (via the `code_editor` component) with syntax highlighting and a Run button.
-- Saved queries live in the configuration. Users pick one, edit it inline, run it, and optionally save a new version using `dialogs.query_name`.
+- Built-in examples and legacy queries from the configuration are shared and read-only. New queries live in `sparql-queries.yaml`, scoped to the selected endpoint. Users can edit, run, and save a query without running it first using `dialogs.query_name`.
 - Results render as a DataFrame with CSV download if the endpoint returns tabular data; otherwise the raw payload (e.g., Turtle) is displayed. Non-select queries (INSERT/DELETE) trigger a toast.
 - The UI tracks the last execution ID to prevent duplicate submissions when Streamlit reruns.
 

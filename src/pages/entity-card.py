@@ -1,5 +1,6 @@
 import streamlit as st
 from html import escape
+from time import monotonic_ns
 from urllib.parse import quote_plus
 from components.doc_links import decorate_doc_links
 from components.init import init
@@ -161,10 +162,10 @@ else:
     def get_header_external_action_html(url: str, title: str) -> str:
         return get_external_link_icon_html(url, title)
 
-    def get_last_page_offset(total_count: int) -> int:
-        if total_count <= PAGINATION_LENGTH:
+    def get_last_page_offset(total_count: int, page_size: int = PAGINATION_LENGTH) -> int:
+        if total_count <= page_size:
             return 0
-        return ((total_count - 1) // PAGINATION_LENGTH) * PAGINATION_LENGTH
+        return ((total_count - 1) // page_size) * page_size
 
     def get_model_property(uri: str):
         properties = data_bundle.model.find_properties(uri)
@@ -348,286 +349,383 @@ else:
     all_properties = data_bundle.get_card_properties_of(entity.class_uri)
     system_skip_props = get_system_skip_props()
 
-    # Loop through all of them
-    for prop_index, p in enumerate(all_properties):
-        # In case it is not the first "st.run", get the right entities
-        offset = state.get_offset(entity.uri, p.get_key())
-        is_outgoing = p.domain and p.domain.uri == entity_class.uri
+    # Interactions with the additional-information drawer refresh the card fragment.
+    # Reuse fetched pages and selected details until the next full page run.
+    page_render_token = monotonic_ns()
+    extended_skip_props = list(all_properties) + system_skip_props
+    extended_scope = (endpoint_key, data_bundle.key, entity.uri)
 
-        if is_outgoing:
-            statements = data_bundle.get_objects_of(entity, p, PAGINATION_LENGTH, offset)
-            if not statements and offset != 0:
-                total_count = data_bundle.get_objects_of_count(entity, p)
-                if total_count > 0:
-                    state.set_offset(entity.uri, p.get_key(), get_last_page_offset(total_count))
-                    st.rerun()
-            elif not statements:
-                continue
-        else:
-            statements = data_bundle.get_subjects_of(
-                entity, p, limit=PAGINATION_LENGTH, offset=offset
-            )
-            if not statements and offset != 0:
-                total_count = data_bundle.get_subjects_of_count(entity, p)
-                if total_count > 0:
-                    state.set_offset(entity.uri, p.get_key(), get_last_page_offset(total_count))
-                    st.rerun()
-            elif not statements:
-                continue
-
-        with st.container():
-            st.html(get_property_heading_html(p, is_outgoing=is_outgoing))
-
-            for i, s in enumerate(statements):
-                if is_outgoing:
-                    render_statement_value(
-                        s, (entity_uri, "card", "out", prop_index, i)
+    def render_card_properties(cache: dict) -> bool:
+        rendered = False
+        for prop_index, p in enumerate(all_properties):
+            offset = state.get_offset(entity.uri, p.get_key())
+            is_outgoing = p.domain and p.domain.uri == entity_class.uri
+            page_key = (p.get_key(), offset, bool(is_outgoing))
+            if page_key not in cache["card_pages"]:
+                cache["card_pages"][page_key] = (
+                    data_bundle.get_objects_of(entity, p, PAGINATION_LENGTH, offset)
+                    if is_outgoing
+                    else data_bundle.get_subjects_of(
+                        entity, p, limit=PAGINATION_LENGTH, offset=offset
                     )
-                else:
-                    col_value, col_info = st.columns([12, 1], vertical_alignment="top")
-                    with col_value:
-                        st.html(get_entity_value_html(s.subject, MAX_STRING_LENGTH))
-                    with col_info.container(horizontal=False, horizontal_alignment="right"):
-                        kwargs = {
-                            "statement": s,
-                            "prefixes": data_bundle.prefixes,
-                            "model": data_bundle.model,
-                        }
-                        st.button(
-                            "",
-                            icon=":material/expand_more:",
-                            type="tertiary",
-                            help="Show RDF details",
-                            on_click=dialog_triple_info,
-                            kwargs=kwargs,
-                            key=get_widget_key(
-                                "entity-card",
-                                entity_uri,
-                                "card",
-                                "in",
-                                prop_index,
-                                i,
-                                "info",
-                            ),
-                        )
-
-                if i < len(statements) - 1:
-                    st.divider()
-
-            st.html(get_property_meta_html(p, is_outgoing=is_outgoing))
-
-            if len(statements) >= PAGINATION_LENGTH or offset != 0:
-                st.write("")
-                with st.container(horizontal=True, vertical_alignment="center"):
-                    total_count = (
+                )
+            statements = cache["card_pages"][page_key]
+            if not statements:
+                if offset:
+                    count = (
                         data_bundle.get_objects_of_count(entity, p)
-                        if is_outgoing
-                        else data_bundle.get_subjects_of_count(entity, p)
+                        if is_outgoing else data_bundle.get_subjects_of_count(entity, p)
                     )
-
-                    btn_key = get_widget_key(
-                        "entity-card",
-                        entity_uri,
-                        "card",
-                        "out" if is_outgoing else "in",
-                        prop_index,
-                        "previous",
-                    )
-                    disabled = offset <= 0
-                    if st.button("<-", type="tertiary", disabled=disabled, key=btn_key):
-                        if offset > PAGINATION_LENGTH:
-                            state.set_offset(
-                                entity.uri, p.get_key(), offset - PAGINATION_LENGTH
-                            )
-                        else:
-                            state.set_offset(entity.uri, p.get_key(), 0)
+                    if count > 0:
+                        state.set_offset(entity.uri, p.get_key(), get_last_page_offset(count))
                         st.rerun()
+                continue
 
-                    st.markdown(
-                        f"{offset} - {min(offset + PAGINATION_LENGTH, total_count)}",
-                        width="content",
-                    )
+            rendered = True
+            with st.container():
+                st.html(get_property_heading_html(p, is_outgoing=is_outgoing))
+                for i, statement in enumerate(statements):
+                    if is_outgoing:
+                        render_statement_value(
+                            statement, (entity_uri, "card", "out", prop_index, i)
+                        )
+                    else:
+                        col_value, col_info = st.columns(
+                            [12, 1], vertical_alignment="top"
+                        )
+                        with col_value:
+                            st.html(get_entity_value_html(statement.subject, MAX_STRING_LENGTH))
+                        with col_info.container(horizontal_alignment="right"):
+                            st.button(
+                                "", icon=":material/expand_more:", type="tertiary",
+                                help="Show RDF details", on_click=dialog_triple_info,
+                                kwargs={
+                                    "statement": statement, "prefixes": data_bundle.prefixes,
+                                    "model": data_bundle.model,
+                                },
+                                key=get_widget_key(
+                                    "entity-card", entity_uri, "card", "in", prop_index, i, "info"
+                                ),
+                            )
+                    if i < len(statements) - 1:
+                        st.divider()
+                st.html(get_property_meta_html(p, is_outgoing=is_outgoing))
 
-                    btn_key = get_widget_key(
-                        "entity-card",
-                        entity_uri,
-                        "card",
-                        "out" if is_outgoing else "in",
-                        prop_index,
-                        "next",
-                    )
-                    disabled = offset + PAGINATION_LENGTH >= total_count
-                    if st.button("->", type="tertiary", disabled=disabled, key=btn_key):
-                        if offset < total_count:
+                if len(statements) >= PAGINATION_LENGTH or offset:
+                    if p.get_key() not in cache["card_counts"]:
+                        cache["card_counts"][p.get_key()] = (
+                            data_bundle.get_objects_of_count(entity, p)
+                            if is_outgoing else data_bundle.get_subjects_of_count(entity, p)
+                        )
+                    total_count = cache["card_counts"][p.get_key()]
+                    with st.container(horizontal=True, vertical_alignment="center"):
+                        direction = "out" if is_outgoing else "in"
+                        if st.button(
+                            "<-", type="tertiary", disabled=offset <= 0,
+                            key=get_widget_key(
+                                "entity-card", entity_uri, "card", direction, prop_index, "previous"
+                            ),
+                        ):
+                            state.set_offset(
+                                entity.uri, p.get_key(), max(0, offset - PAGINATION_LENGTH)
+                            )
+                            st.rerun()
+                        st.markdown(
+                            f"{offset + 1} - {min(offset + PAGINATION_LENGTH, total_count)}",
+                            width="content",
+                        )
+                        if st.button(
+                            "->", type="tertiary",
+                            disabled=offset + PAGINATION_LENGTH >= total_count,
+                            key=get_widget_key(
+                                "entity-card", entity_uri, "card", direction, prop_index, "next"
+                            ),
+                        ):
                             state.set_offset(
                                 entity.uri, p.get_key(), offset + PAGINATION_LENGTH
                             )
-                        else:
-                            state.set_offset(entity.uri, p.get_key(), total_count)
-                        st.rerun()
-
-                    st.markdown(f"*Total count: {total_count}*", width="content")
-
-        if prop_index < len(all_properties) - 1:
-            st.divider()
-
-    extended_skip_props = list(all_properties) + system_skip_props
-    extended_candidates = data_bundle.get_outgoing_statements_of(
-        entity, skip_props=extended_skip_props
-    )
-    extended_candidates = [
-        statement
-        for statement in extended_candidates
-        if statement.object.resource_type == "iri"
-    ]
-
-    extended_sections = []
-    for property_group in group_statements_by_property(extended_candidates):
-        enriched_objects = []
-        for statement in property_group["statements"]:
-            child_statements = data_bundle.get_outgoing_statements_of(
-                statement.object, skip_props=system_skip_props
-            )
-            enriched_objects.append(
-                {
-                    "statement": statement,
-                    "child_groups": group_statements_by_property(child_statements),
-                }
-            )
-
-        if enriched_objects:
-            extended_sections.append(
-                {
-                    "kind": "outgoing",
-                    "property": property_group["property"],
-                    "objects": enriched_objects,
-                    "label": property_group["property"].get_text(),
-                }
-            )
-
-    incoming_total = data_bundle.get_incoming_statements_of_count(entity)
-    incoming_candidates = []
-    if incoming_total > 0:
-        incoming_candidates = data_bundle.get_incoming_statements_of(
-            entity, limit=incoming_total, skip_props=system_skip_props
-        )
-        incoming_candidates = [
-            statement
-            for statement in incoming_candidates
-            if statement.subject.resource_type == "iri"
-        ]
-
-    for statement in incoming_candidates:
-        child_skip_props = list(system_skip_props) + [statement.predicate]
-        child_statements = data_bundle.get_outgoing_statements_of(
-            statement.subject, skip_props=child_skip_props
-        )
-        child_statements = [
-            child_statement
-            for child_statement in child_statements
-            if not (
-                child_statement.object.resource_type == "iri"
-                and child_statement.object.uri == entity.uri
-            )
-        ]
-
-        extended_sections.append(
-            {
-                "kind": "incoming",
-                "resource": statement.subject,
-                "property": statement.predicate,
-                "child_groups": group_statements_by_property(child_statements),
-                "label": get_section_label(statement.subject, statement.predicate),
-            }
-        )
-
-    if extended_sections:
-        with st.expander(
-            f"Additional information ({len(extended_sections)})", expanded=False
-        ):
-            with st.container(horizontal=True, vertical_alignment="center"):
-                st.markdown("Incoming statement sections to display", width="content")
-                st.button(
-                    "",
-                    icon=":material/info:",
-                    type="tertiary",
-                    help=decorate_doc_links(
-                        "[What are incoming statements?](/documentation?section=what-are-incoming-statements)"
-                    ),
-                    key=get_widget_key("entity-card", entity.uri, "incoming-help"),
-                )
-            selected_sections = []
-            for section_index, section in enumerate(extended_sections):
-                checkbox_key = get_widget_key(
-                    "entity-card", entity.uri, "extended", section_index, "selected"
-                )
-                if st.checkbox(
-                    section["label"],
-                    value=False,
-                    key=checkbox_key,
-                ):
-                    selected_sections.append((section_index, section))
-
-            if selected_sections:
+                            st.rerun()
+                        st.markdown(f"*Total count: {total_count}*", width="content")
+            if prop_index < len(all_properties) - 1:
                 st.divider()
+        return rendered
 
-            for selected_index, (section_index, section) in enumerate(selected_sections):
-                if section["kind"] == "outgoing":
-                    st.html(get_property_heading_html(section["property"], is_outgoing=True))
-                    st.html(get_property_meta_html(section["property"], is_outgoing=True))
+    @st.fragment
+    def render_additional_information() -> None:
+        cache_key = get_widget_key("entity-card", *extended_scope, "additional-cache")
+        cache = st.session_state.get(cache_key)
+        if not cache or cache["token"] != page_render_token:
+            cache = {
+                "token": page_render_token, "pages": {}, "previews": {}, "details": {},
+                "card_pages": {}, "card_counts": {},
+            }
+            st.session_state[cache_key] = cache
 
-                    for object_index, enriched_object in enumerate(section["objects"]):
-                        st.html(get_entity_value_html(enriched_object["statement"].object))
+        if "totals" not in cache:
+            cache["totals"] = (
+                data_bundle.get_extended_outgoing_properties_count(
+                    entity, extended_skip_props
+                ),
+                data_bundle.get_incoming_statements_of_count(
+                    entity, skip_props=system_skip_props
+                ),
+            )
+        outgoing_total, incoming_total = cache["totals"]
 
-                        for child_group_index, child_group in enumerate(
-                            enriched_object["child_groups"]
+        selection_key = get_widget_key(
+            "entity-card", *extended_scope, "extended-selections"
+        )
+        selected_sections = st.session_state.setdefault(selection_key, {})
+        page_size_key = get_widget_key("entity-card", *extended_scope, "section-page-size")
+        panel_key = get_widget_key("entity-card", *extended_scope, "additional-open")
+        panel_open = st.session_state.setdefault(panel_key, True)
+
+        def toggle_panel() -> None:
+            st.session_state[panel_key] = not st.session_state[panel_key]
+
+        def offset_key(kind: str) -> str:
+            return get_widget_key("entity-card", *extended_scope, kind, "page")
+
+        def set_offset(kind: str, offset: int) -> None:
+            st.session_state[offset_key(kind)] = offset
+
+        def reset_offsets() -> None:
+            for kind in ("outgoing", "incoming"):
+                set_offset(kind, 0)
+
+        def render_pager(kind: str, total: int, page_size: int) -> int:
+            key = offset_key(kind)
+            offset = min(
+                st.session_state.get(key, 0), get_last_page_offset(total, page_size)
+            )
+            st.session_state[key] = offset
+            if total > page_size:
+                with st.container(horizontal=True, vertical_alignment="center"):
+                    st.button(
+                        "<-", type="tertiary", disabled=offset == 0,
+                        key=get_widget_key(key, "previous"),
+                        on_click=set_offset,
+                        args=(kind, max(0, offset - page_size)),
+                    )
+                    st.caption(
+                        f"{offset + 1}–{min(offset + page_size, total)} / {total}"
+                    )
+                    st.button(
+                        "->", type="tertiary", disabled=offset + page_size >= total,
+                        key=get_widget_key(key, "next"),
+                        on_click=set_offset, args=(kind, offset + page_size),
+                    )
+            return offset
+
+        def page_results(kind: str, size: int, offset: int):
+            key = (kind, size, offset)
+            if key not in cache["pages"]:
+                if kind == "outgoing":
+                    cache["pages"][key] = data_bundle.get_extended_outgoing_properties(
+                        entity, extended_skip_props, size, offset
+                    )
+                else:
+                    cache["pages"][key] = data_bundle.get_incoming_statements_of(
+                        entity, limit=size, offset=offset,
+                        skip_props=system_skip_props, iri_only=True,
+                    )
+            return cache["pages"][key]
+
+        main_column = st.container()
+        if outgoing_total + incoming_total and panel_open:
+            st.html("""
+                <style>
+                    body:has(.st-key-entity-card-additional-drawer) [data-testid="stSidebar"],
+                    body:has(.st-key-entity-card-additional-drawer) [data-testid="stSidebarCollapsedControl"] {
+                        display: none !important;
+                    }
+                    .st-key-entity-card-additional-drawer {
+                        position: fixed;
+                        top: 3.5rem;
+                        right: 0.75rem;
+                        width: min(22rem, calc(100vw - 1.5rem));
+                        height: calc(100dvh - 4.25rem);
+                        overflow-y: auto;
+                        z-index: 999;
+                        background: var(--background-color);
+                        box-shadow: 0 0.5rem 2rem rgba(0, 0, 0, 0.25);
+                    }
+                    @media (min-width: 900px) {
+                        body:has(.st-key-entity-card-additional-drawer) [data-testid="stMainBlockContainer"] {
+                            padding-right: 23.5rem !important;
+                        }
+                    }
+                </style>
+            """)
+            with st.container(border=True, key="entity-card-additional-drawer"):
+                st.button(
+                    "Close additional information", icon=":material/close:",
+                    type="tertiary", on_click=toggle_panel,
+                    key=get_widget_key("entity-card", *extended_scope, "close-additional"),
+                )
+                st.markdown(f"**Additional information ({outgoing_total + incoming_total})**")
+                st.selectbox(
+                    "Sections per page", [10, 20, 50, 100], index=0,
+                    key=page_size_key, on_change=reset_offsets,
+                )
+                page_size = st.session_state[page_size_key]
+
+                def show_options(kind: str, total: int) -> None:
+                    st.caption("Incoming statements" if kind == "incoming" else "Outgoing sections")
+                    offset = render_pager(kind, total, page_size)
+                    items = page_results(kind, page_size, offset)
+                    previews = {}
+                    if kind == "incoming":
+                        page_key = (page_size, offset)
+                        if page_key not in cache["previews"]:
+                            cache["previews"][page_key] = (
+                                data_bundle.get_incoming_section_previews(
+                                    entity, items, system_skip_props
+                                )
+                            )
+                        previews = cache["previews"][page_key]
+
+                    for item in items:
+                        if kind == "incoming":
+                            section_id = (kind, item.subject.uri, item.predicate.uri)
+                            section = {
+                                "kind": kind, "resource": item.subject,
+                                "property": item.predicate,
+                                "label": get_section_label(item.subject, item.predicate),
+                            }
+                            uri = item.subject.uri
+                            preview = previews.get(uri)
+                            caption = get_max_length_text(section["label"], 38)
+                            help_text = (
+                                f"{preview[0]} ({preview[1]})\n" if preview else ""
+                            ) + (
+                                f"{section['label']} ({uri}) via {item.predicate.uri}"
+                            )
+                        else:
+                            section_id = (kind, item.uri)
+                            section = {
+                                "kind": kind, "property": item,
+                                "label": item.get_text(),
+                            }
+                            caption = f"{section['label']} · {get_short_uri_with_tail(item.uri, 42)}"
+                            help_text = item.uri
+
+                        if st.checkbox(
+                            caption, value=section_id in selected_sections,
+                            help=help_text,
+                            key=get_widget_key(
+                                "entity-card", *extended_scope, "additional-choice",
+                                page_size, offset, *section_id,
+                            ),
                         ):
+                            selected_sections[section_id] = section
+                        else:
+                            selected_sections.pop(section_id, None)
+                            for detail_key in list(cache["details"]):
+                                if detail_key == section_id or (
+                                    isinstance(detail_key, tuple)
+                                    and detail_key[0] == section_id
+                                ):
+                                    del cache["details"][detail_key]
+
+                        if kind == "incoming" and preview:
+                            st.caption(
+                                f"{get_max_length_text(preview[1], 16)} · "
+                                f"{get_max_length_text(preview[0], 28)}"
+                            )
+
+                if outgoing_total:
+                    show_options("outgoing", outgoing_total)
+                if incoming_total:
+                    show_options("incoming", incoming_total)
+        elif outgoing_total + incoming_total:
+            with main_column:
+                st.button(
+                    "Additional information", icon=":material/menu_open:",
+                    type="secondary", on_click=toggle_panel,
+                    key=get_widget_key("entity-card", *extended_scope, "open-additional"),
+                )
+
+        with main_column:
+            if render_card_properties(cache) and selected_sections:
+                st.divider()
+            for selected_index, (section_id, section) in enumerate(selected_sections.items()):
+                property = section["property"]
+                if section["kind"] == "outgoing":
+                    st.html(get_property_heading_html(property, is_outgoing=True))
+                    st.html(get_property_meta_html(property, is_outgoing=True))
+                    if (section_id, "count") not in cache["details"]:
+                        cache["details"][(section_id, "count")] = (
+                            data_bundle.get_extended_outgoing_objects_count(entity, property)
+                        )
+                    object_total = cache["details"][(section_id, "count")]
+                    object_offset = render_pager(
+                        f"objects-{property.uri}", object_total, PAGINATION_LENGTH
+                    )
+                    detail_key = (section_id, object_offset)
+                    if detail_key not in cache["details"]:
+                        statements = data_bundle.get_outgoing_statements_of(
+                            entity, skip_props=system_skip_props, property=property,
+                            limit=PAGINATION_LENGTH, offset=object_offset,
+                        )
+                        objects = []
+                        for statement in statements:
+                            if statement.object.resource_type == "iri":
+                                objects.append((
+                                    statement,
+                                    group_statements_by_property(
+                                        data_bundle.get_outgoing_statements_of(
+                                            statement.object, skip_props=system_skip_props
+                                        )
+                                    ),
+                                ))
+                        cache["details"][detail_key] = objects
+                    objects = cache["details"][detail_key]
+                    for object_index, (statement, child_groups) in enumerate(objects):
+                        st.html(get_entity_value_html(statement.object))
+                        for group_index, child_group in enumerate(child_groups):
                             with st.container():
                                 render_property_group(
-                                    child_group["property"],
-                                    child_group["statements"],
-                                    (
-                                        entity_uri,
-                                        "extended",
-                                        "out",
-                                        section_index,
-                                        object_index,
-                                        child_group_index,
-                                    ),
+                                    child_group["property"], child_group["statements"],
+                                    (entity_uri, "extended", *section_id, object_index, group_index),
                                 )
-                            if child_group_index < len(enriched_object["child_groups"]) - 1:
+                            if group_index < len(child_groups) - 1:
                                 st.divider()
-
-                        if object_index < len(section["objects"]) - 1:
+                        if object_index < len(objects) - 1:
                             st.divider()
                 else:
+                    resource = section["resource"]
                     st.html(get_section_heading_html(section["label"]))
-                    meta_html = get_section_meta_html(
-                        resource=section["resource"], property=section["property"]
-                    )
+                    meta_html = get_section_meta_html(resource=resource, property=property)
                     if meta_html:
                         st.html(meta_html)
-
-                    if section["child_groups"]:
-                        for child_group_index, child_group in enumerate(
-                            section["child_groups"]
-                        ):
+                    if section_id not in cache["details"]:
+                        child_statements = data_bundle.get_outgoing_statements_of(
+                            resource, skip_props=list(system_skip_props) + [property]
+                        )
+                        child_statements = [
+                            statement for statement in child_statements
+                            if not (
+                                statement.object.resource_type == "iri"
+                                and statement.object.uri == entity.uri
+                            )
+                        ]
+                        cache["details"][section_id] = group_statements_by_property(
+                            child_statements
+                        )
+                    child_groups = cache["details"][section_id]
+                    if child_groups:
+                        for group_index, child_group in enumerate(child_groups):
                             with st.container():
                                 render_property_group(
-                                    child_group["property"],
-                                    child_group["statements"],
-                                    (
-                                        entity_uri,
-                                        "extended",
-                                        "in",
-                                        section_index,
-                                        child_group_index,
-                                    ),
+                                    child_group["property"], child_group["statements"],
+                                    (entity_uri, "extended", *section_id, group_index),
                                 )
-                            if child_group_index < len(section["child_groups"]) - 1:
+                            if group_index < len(child_groups) - 1:
                                 st.divider()
                     else:
-                        st.html(get_entity_value_html(section["resource"]))
-
+                        st.html(get_entity_value_html(resource))
                 if selected_index < len(selected_sections) - 1:
                     st.divider()
+
+    render_additional_information()

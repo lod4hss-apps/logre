@@ -1,4 +1,5 @@
 from typing import List, Tuple, Dict
+from collections import Counter
 import json
 import pandas as pd
 from requests.exceptions import HTTPError
@@ -341,9 +342,8 @@ class DataBundle:
         """
         Retrieve the objects of a given entity for a specific property from the data graph.
 
-        Executes a SPARQL query to fetch objects linked to the entity by the property,
-        including their URI, label, comment, class, and resource type. Results are
-        deduplicated by object URI and returned as `Statement` instances.
+        Pages through distinct objects before fetching their optional labels, comments,
+        and types. Results are returned as `Statement` instances.
 
         Args:
             entity (Resource): The subject entity whose objects are retrieved.
@@ -373,15 +373,17 @@ class DataBundle:
                 (IF(isIRI(?object_uri), 'iri', IF(isBlank(?object_uri), 'blank', IF(isLiteral(?object_uri), 'literal', ''))) as ?resource_type)
             WHERE {{
                 {self.data.sparql_begin}
-                    {entity_uri} {property_uri} ?object_uri .
-                    {f"?object_uri {self.model.type_property} {object_class_uri} ." if object_class_uri and not is_range_datatype else ""}
+                    {{ SELECT DISTINCT ?object_uri WHERE {{
+                        {entity_uri} {property_uri} ?object_uri .
+                        {f"?object_uri {self.model.type_property} {object_class_uri} ." if object_class_uri and not is_range_datatype else ""}
+                    }} ORDER BY ?object_uri
+                    {f"LIMIT {limit}" if limit is not None else ""}
+                    {f"OFFSET {offset}" if offset else ""} }}
                     OPTIONAL {{ ?object_uri {self.model.label_property} ?object_label_ . }}
                     OPTIONAL {{ ?object_uri {self.model.comment_property} ?object_comment_ . }}
                     OPTIONAL {{ ?object_uri {self.model.type_property} ?object_class_uri_ . }}
                 {self.data.sparql_end}
             }}
-            {f"LIMIT {limit}" if limit else ""}
-            {f"OFFSET {offset}" if offset else ""}
         """
 
         # Execute query
@@ -425,6 +427,12 @@ class DataBundle:
         # Prepare the query
         entity_uri = prepare(entity.uri, self.prefixes.shorts())
         property_uri = prepare(property.uri, self.prefixes.shorts())
+        object_class_uri = prepare(
+            property.range.uri if property.range else None, self.prefixes.shorts()
+        )
+        is_range_datatype = (
+            property.range.class_uri == "rdfs:Datatype" if property.range else False
+        )
         query = f"""
             # DataBundle.get_objects_of_count()
             SELECT
@@ -432,6 +440,7 @@ class DataBundle:
             WHERE {{
                 {self.data.sparql_begin}
                     {entity_uri} {property_uri} ?object_uri .
+                    {f"?object_uri {self.model.type_property} {object_class_uri} ." if object_class_uri and not is_range_datatype else ""}
                 {self.data.sparql_end}
             }}
         """
@@ -447,9 +456,8 @@ class DataBundle:
         """
         Retrieve the subjects of a given entity for a specific property from the data graph.
 
-        Executes a SPARQL query to fetch subjects linked to the entity by the property,
-        including their URI, label, comment, class, and resource type. Results are
-        deduplicated by subject URI and returned as `Statement` instances.
+        Pages through distinct subjects before fetching their optional labels,
+        comments, and types. Results are returned as `Statement` instances.
 
         Args:
             entity (Resource): The object entity whose subjects are retrieved.
@@ -476,15 +484,17 @@ class DataBundle:
                 (IF(isIRI(?subject_uri), 'iri', IF(isBlank(?subject_uri), 'blank', IF(isLiteral(?subject_uri), 'literal', ''))) as ?resource_type)
             WHERE {{
                 {self.data.sparql_begin}
-                    ?subject_uri {property_uri} {entity_uri} .
-                    {f"?subject_uri {self.model.type_property} {subject_class_uri} ." if subject_class_uri else ""}
+                    {{ SELECT DISTINCT ?subject_uri WHERE {{
+                        ?subject_uri {property_uri} {entity_uri} .
+                        {f"?subject_uri {self.model.type_property} {subject_class_uri} ." if subject_class_uri else ""}
+                    }} ORDER BY ?subject_uri
+                    {f"LIMIT {limit}" if limit is not None else ""}
+                    {f"OFFSET {offset}" if offset else ""} }}
                     OPTIONAL {{ ?subject_uri {self.model.label_property} ?subject_label_ . }}
                     OPTIONAL {{ ?subject_uri {self.model.comment_property} ?subject_comment_ . }}
                     OPTIONAL {{ ?subject_uri {self.model.type_property} ?subject_class_uri_ . }}
                 {self.data.sparql_end}
             }}
-            {f"LIMIT {limit}" if limit else ""}
-            {f"OFFSET {offset}" if offset else ""}
         """
 
         # Execute query
@@ -528,6 +538,9 @@ class DataBundle:
         # Prepare the query
         entity_uri = prepare(entity.uri, self.prefixes.shorts())
         property_uri = prepare(property.uri, self.prefixes.shorts())
+        subject_class_uri = prepare(
+            property.domain.uri if property.domain else None, self.prefixes.shorts()
+        )
         query = f"""
             # DataBundle.get_objects_of_count()
             SELECT
@@ -535,6 +548,7 @@ class DataBundle:
             WHERE {{
                 {self.data.sparql_begin}
                     ?subject_uri {property_uri} {entity_uri} .
+                    {f"?subject_uri {self.model.type_property} {subject_class_uri} ." if subject_class_uri else ""}
                 {self.data.sparql_end}
             }}
         """
@@ -545,10 +559,11 @@ class DataBundle:
         return response[0]["count"]
 
     def get_outgoing_statements_of(
-        self, entity: Resource, skip_props: List[Property] = []
+        self, entity: Resource, skip_props: List[Property] = [],
+        property: Property | None = None, limit: int | None = None, offset: int = 0,
     ) -> List[Statement]:
         """
-        Retrieve all outgoing statements of a given entity from the data graph, optionally skipping specified properties.
+        Retrieve outgoing statements, optionally restricted to a property and a page of IRI objects.
 
         Executes a SPARQL query to fetch all triples where the entity is the subject,
         including object URI, label, class, and resource type. Skipped properties are
@@ -557,6 +572,9 @@ class DataBundle:
         Args:
             entity (Resource): The subject entity whose outgoing statements are retrieved.
             skip_props (List[Property], optional): A list of properties to exclude from the results.
+            property (Property, optional): Restrict results to one predicate.
+            limit (int, optional): Page the IRI objects when a property is supplied.
+            offset (int, optional): Offset within the matching objects.
 
         Returns:
             List[Statement]: A list of statements representing the outgoing triples.
@@ -570,6 +588,15 @@ class DataBundle:
             if len(skip_props) != 0
             else ""
         )
+        predicate = prepare(property.uri, self.prefixes.shorts()) if property else "?p"
+        candidates = f"{entity_uri} {predicate} ?o ."
+        if property and limit is not None:
+            candidates = f"""
+                {{ SELECT DISTINCT ?o WHERE {{
+                    {candidates}
+                    FILTER(isIRI(?o))
+                }} ORDER BY ?o LIMIT {limit} OFFSET {offset} }}
+            """
         query = f"""
             # DataBundle.get_all_outgoing_statements()
             SELECT DISTINCT
@@ -578,7 +605,8 @@ class DataBundle:
                 (COALESCE(?o_class_uri_, '') as ?o_class_uri)
             WHERE {{ 
                 {self.data.sparql_begin}
-                    {entity_uri} ?p ?o  .
+                    {candidates}
+                    {f'BIND({predicate} AS ?p)' if property else ''}
                     OPTIONAL {{ ?o {self.model.type_property} ?o_class_uri_ . }}
                     OPTIONAL {{ ?o {self.model.label_property} ?o_label_ . }}
                     {f"FILTER(?p NOT IN ({skip_prop_str}))" if len(skip_props) else ""}
@@ -589,7 +617,9 @@ class DataBundle:
         # Execute query
         response = self.data.run(query)
 
-        # Parse into Statmeents
+        # Optional enrichment can produce several rows per object.
+        if property and limit is not None:
+            response = list({r["o"]: r for r in reversed(response)}.values())
         to_return = [
             Statement(
                 entity,
@@ -606,15 +636,68 @@ class DataBundle:
 
         return to_return
 
+    def get_extended_outgoing_objects_count(
+        self, entity: Resource, property: Property
+    ) -> int:
+        entity_uri = prepare(entity.uri, self.prefixes.shorts())
+        property_uri = prepare(property.uri, self.prefixes.shorts())
+        query = f"""
+            SELECT (COUNT(DISTINCT ?o) AS ?count) WHERE {{
+                {self.data.sparql_begin}
+                    {entity_uri} {property_uri} ?o .
+                    FILTER(isIRI(?o))
+                {self.data.sparql_end}
+            }}
+        """
+        return int(self.data.run(query)[0]["count"])
+
+    def get_extended_outgoing_properties(
+        self, entity: Resource, skip_props: List[Property], limit: int, offset: int = 0
+    ) -> List[Property]:
+        """Page through predicates with IRI objects that are not already on the card."""
+        entity_uri = prepare(entity.uri, self.prefixes.shorts())
+        excluded = ", ".join(
+            sorted({prepare(p.uri, self.prefixes.shorts()) for p in skip_props})
+        )
+        query = f"""
+            SELECT DISTINCT ?p WHERE {{
+                {self.data.sparql_begin}
+                    {entity_uri} ?p ?o .
+                    FILTER(isIRI(?o))
+                    {f'FILTER(?p NOT IN ({excluded}))' if excluded else ''}
+                {self.data.sparql_end}
+            }} ORDER BY ?p LIMIT {limit} OFFSET {offset}
+        """
+        return [self.model.find_properties(row["p"])[0] for row in self.data.run(query)]
+
+    def get_extended_outgoing_properties_count(
+        self, entity: Resource, skip_props: List[Property]
+    ) -> int:
+        entity_uri = prepare(entity.uri, self.prefixes.shorts())
+        excluded = ", ".join(
+            sorted({prepare(p.uri, self.prefixes.shorts()) for p in skip_props})
+        )
+        query = f"""
+            SELECT (COUNT(DISTINCT ?p) AS ?count) WHERE {{
+                {self.data.sparql_begin}
+                    {entity_uri} ?p ?o .
+                    FILTER(isIRI(?o))
+                    {f'FILTER(?p NOT IN ({excluded}))' if excluded else ''}
+                {self.data.sparql_end}
+            }}
+        """
+        return int(self.data.run(query)[0]["count"])
+
     def get_incoming_statements_of(
         self,
         entity: Resource,
         limit: int = 5,
         offset: int = 0,
         skip_props: List[Property] = [],
+        iri_only: bool = False,
     ) -> List[Statement]:
         """
-        Retrieve incoming statements for a given entity from the data graph, optionally skipping specified properties.
+        Retrieve incoming statements, paging subjects and predicates before enrichment.
 
         Executes a SPARQL query to fetch all triples where the entity is the object,
         including subject URI, label, and class. Skipped properties are excluded from the results.
@@ -624,6 +707,7 @@ class DataBundle:
             limit (int, optional): The maximum number of statements to return. Defaults to 5.
             offset (int, optional): The number of statements to skip for pagination. Defaults to 0.
             skip_props (List[Property], optional): A list of properties to exclude from the results.
+            iri_only (bool, optional): Exclude blank subjects (used by the entity card).
 
         Returns:
             List[Statement]: A list of statements representing the incoming triples.
@@ -645,34 +729,95 @@ class DataBundle:
                 (COALESCE(?s_class_uri_, '') as ?s_class_uri)
             WHERE {{ 
                 {self.data.sparql_begin}
-                    ?s ?p {entity_uri} .
+                    {{ SELECT DISTINCT ?s ?p WHERE {{
+                        ?s ?p {entity_uri} .
+                        {"FILTER(isIRI(?s))" if iri_only else ""}
+                        {f"FILTER(?p NOT IN ({skip_prop_str}))" if len(skip_props) else ""}
+                    }} ORDER BY ?s ?p LIMIT {limit} OFFSET {offset} }}
                     OPTIONAL {{ ?s {self.model.type_property} ?s_class_uri_ . }}
                     OPTIONAL {{ ?s {self.model.label_property} ?s_label_ . }}
-                    {f"FILTER(?p NOT IN ({skip_prop_str}))" if len(skip_props) else ""}
                 {self.data.sparql_end}
             }}
-            LIMIT {limit}
-            OFFSET {offset}
         """
 
         # Execute query
         response = self.data.run(query)
 
-        # Parse into Statmeents
+        # Optional labels and types can produce several rows per subject/predicate.
         to_return = [
             Statement(
                 Resource(r["s"], r["s_label"], class_uri=r["s_class_uri"]),
                 self.model.find_properties(r["p"])[0],
                 entity,
             )
-            for r in response
+            for r in {(r["s"], r["p"]): r for r in reversed(response)}.values()
         ]
 
         return to_return
 
-    def get_incoming_statements_of_count(self, entity: Resource) -> List[Statement]:
+    def get_incoming_section_previews(
+        self, entity: Resource, statements: List[Statement], skip_props: List[Property]
+    ) -> Dict[str, Tuple[str, str]]:
+        """Find one labeled related resource per incoming subject on the current page.
+
+        This is a single query for the page, independent of the ontology's class and
+        property names. The link to the current entity is excluded from the preview.
         """
-        Count the number of incoming statements for a given entity, excluding type, label, and comment properties.
+        subjects = {statement.subject.uri: statement.subject for statement in statements}
+        if not subjects:
+            return {}
+
+        values = " ".join(
+            prepare(uri, self.prefixes.shorts()) for uri in sorted(subjects)
+        )
+        entity_uri = prepare(entity.uri, self.prefixes.shorts())
+        excluded = ", ".join(
+            sorted({prepare(prop.uri, self.prefixes.shorts()) for prop in skip_props})
+        )
+        query = f"""
+            # DataBundle.get_incoming_section_previews()
+            SELECT DISTINCT ?s ?p ?o ?label WHERE {{
+                {self.data.sparql_begin}
+                    VALUES ?s {{ {values} }}
+                    ?s ?p ?o .
+                    FILTER(isIRI(?o) && ?o != {entity_uri})
+                    {f'FILTER(?p NOT IN ({excluded}))' if excluded else ''}
+                    ?o {self.model.label_property} ?label .
+                {self.data.sparql_end}
+            }}
+        """
+        candidates = {}
+        for row in self.data.run(query):
+            subject_uri = row["s"]
+            label = str(row["label"]).strip()
+            if (
+                subject_uri not in subjects or not label
+                or label == subjects[subject_uri].get_text().strip()
+            ):
+                continue
+            candidates.setdefault(subject_uri, []).append((label, row["p"]))
+
+        # A label shared by many subjects (e.g. the legislature name) is a less
+        # useful preview than a label that distinguishes one incoming statement.
+        frequency = Counter(
+            label for values in candidates.values()
+            for label in {value[0] for value in values}
+        )
+        previews = {}
+        for subject_uri, values in candidates.items():
+            label, property_uri = min(
+                values, key=lambda value: (frequency[value[0]], value[1], value[0])
+            )
+            properties = self.model.find_properties(property_uri)
+            property_label = properties[0].get_text() if properties else property_uri
+            previews[subject_uri] = (label, property_label)
+        return previews
+
+    def get_incoming_statements_of_count(
+        self, entity: Resource, skip_props: List[Property] | None = None
+    ) -> int:
+        """
+        Count incoming statements, excluding the provided properties (or system properties by default).
 
         Executes a SPARQL query to count all triples where the entity is the object
         and filters out statements using the model's type, label, and comment properties.
@@ -685,13 +830,22 @@ class DataBundle:
         """
         # Prepare the query
         entity_uri = prepare(entity.uri, self.prefixes.shorts())
+        if skip_props is not None:
+            excluded = ", ".join(
+                sorted({prepare(p.uri, self.prefixes.shorts()) for p in skip_props})
+            )
+        else:
+            excluded = ", ".join(
+                (self.model.type_property, self.model.label_property, self.model.comment_property)
+            )
         query = f"""
             # DataBundle.get_all_outgoing_statements()
             SELECT (COUNT(*) as ?count)
             WHERE {{ 
                 {self.data.sparql_begin}
                     ?s ?p {entity_uri} .
-                    FILTER(?p NOT IN ({self.model.type_property}, {self.model.label_property}, {self.model.comment_property}))
+                    {"FILTER(isIRI(?s))" if skip_props is not None else ""}
+                    {f'FILTER(?p NOT IN ({excluded}))' if excluded else ''}
                 {self.data.sparql_end}
             }}
         """
@@ -699,7 +853,7 @@ class DataBundle:
         # Execute query
         response = self.data.run(query)
 
-        return response[0]["count"]
+        return int(response[0]["count"])
 
     def __data_table_prepare_sorting(
         self,
