@@ -267,11 +267,13 @@ If some of these answer has a result, they will appear below the editor.
 
 ### Can I save a specific query?
 
-Logre lets you the possibility to save a query that you executed, so that you can again have it later.
+Logre lets you save a query so that you can use it again later.
 
 This can be useful when you do specific SPARQL requests often.
 
-Caution! You can only save a query after clicking on "Run", the save option won't be visible otherwise.
+You can save a query without running it first. Saved queries belong to the selected SPARQL endpoint and are shared by everyone using this Logre installation, not by Data Bundle or user account. Built-in examples and older saved queries are available as read-only shared queries; saving one makes an editable copy for the current endpoint.
+
+The endpoint queries are written to `sparql-queries.yaml` next to `logre-config.yaml`. With the provided Docker Compose setup, both files live in the persistent `/data` volume.
 
 ---
 
@@ -321,6 +323,14 @@ The entity card is all information of your entity which validates the model. If 
 
 Not as the Entity Card page, Raw triples is not customizable, there you can find raw triples: subject - predicate - object. 
 For incoming triples, to avoid overload of the web page, a limited amount of triples are fetched, but you can manually increase the fetched number in order to meet needs, but be ware! If the number is too high, you risk to crash you web page (the only risk with that is that your page would need a reload, or maybe to restart Logre), no incidence on your data;
+
+---
+
+### What are incoming statements?
+
+Incoming statements are RDF triples where the current entity appears as the object of the statement. In other words, they are links coming from other resources toward the entity you are looking at.
+
+In the entity card, these sections help you discover which other resources point to the current entity, without switching to the full raw triples view.
 
 ---
 

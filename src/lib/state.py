@@ -15,6 +15,18 @@ from schema.sparql_technologies import get_sparql
 from lib.config_paths import get_config_path, get_default_config_path, ensure_parent_dir
 from lib.config_migrations import migrate_config_if_needed
 from lib.autoconfigure_data_graph import autoconfigure_config
+from lib.sparql_query_store import (
+    get_endpoint_queries, save_endpoint_query, delete_endpoint_query,
+    delete_endpoint_queries,
+    rename_endpoint_queries,
+)
+from lib.entity_activity import (
+    move_activity_scope,
+    remember_viewed_entity as persist_viewed_entity,
+    get_recent_views,
+    forget_viewed_entity as remove_viewed_entity,
+)
+from lib.utils import get_widget_key
 
 
 ##### PATHS #####
@@ -27,6 +39,12 @@ DEFAULTS_PREFIXES = BASE_DIR / "defaults" / "prefixes.yaml"
 DEFAULTS_DATA_BUNDLES = BASE_DIR / "defaults" / "data-bundles.yaml"
 DEFAULTS_DATA_BUNDLE_DEFAULT = BASE_DIR / "defaults" / "default-data-bundle.yaml"
 DEFAULTS_SPARQL_QUERIES = BASE_DIR / "defaults" / "sparql-queries.yaml"
+OLD_BUILTIN_QUERIES = {
+    ("Default", "SELECT * WHERE { ?s ?p ?o . } LIMIT 10"),
+    ("List graphs", "SELECT ?graph_uri (COUNT(*) AS ?triples_count) WHERE { GRAPH ?graph_uri { ?s ?p ?o } } GROUP BY ?graph_uri ORDER BY DESC(?triples_count)"),
+    ("Delete all data", "DROP ALL"),
+    ("Delete all data", "CLEAR ALL"),
+}
 
 ENV_PATTERN = re.compile(r"\$\{([A-Z0-9_]+)\}")
 UNREACHABLE_ENDPOINT_KEYS = "unreachable_endpoint_keys"
@@ -38,6 +56,14 @@ def _resolve_config_path() -> Path:
 
 def _resolve_default_config_path() -> Path | None:
     return get_default_config_path(str(BASE_DIR))
+
+
+def _is_old_builtin_query(query: object) -> bool:
+    return (
+        isinstance(query, list) and len(query) >= 2
+        and isinstance(query[0], str) and isinstance(query[1], str)
+        and (query[0], " ".join(query[1].split())) in OLD_BUILTIN_QUERIES
+    )
 
 
 def expand_env_value(value: str) -> tuple[str, List[str]]:
@@ -563,7 +589,13 @@ def load_config() -> None:
         if not isinstance(queries, list):
             queries = []
             repaired = True
-        set_sparql_queries(queries)
+        legacy_queries = [
+            [query[0], query[1]] for query in queries
+            if isinstance(query, list) and len(query) >= 2
+            and isinstance(query[0], str) and query[0].strip()
+            and isinstance(query[1], str) and not _is_old_builtin_query(query)
+        ]
+        set_sparql_queries(legacy_queries)
 
         # Load the config version
         config_version = obj.get("version")
@@ -580,22 +612,6 @@ def load_config() -> None:
             backup_path = f"{config_path}.bak-{timestamp}"
             with open(backup_path, "w", encoding="utf-8") as file:
                 file.write(config_raw)
-
-        # Add all sparql queries that are in the default, but not in (loaded or not) configuration
-        with open(DEFAULTS_SPARQL_QUERIES, "r", encoding="utf-8") as file:
-            # Use YAML to parse the file content
-            default_sparql_queries = safe_load(file.read())
-
-            # Here, there is no need to parse: For the model a SPARQL query is just an array with 2 elements: name, query
-
-            # Check if all from default are in state
-            loaded_queries = get_sparql_queries()
-            have_queries = set([o[0] for o in loaded_queries])
-            for query in default_sparql_queries:
-                if query[0] not in have_queries:
-                    loaded_queries.append(query)
-                    set_sparql_queries(loaded_queries)
-                    need_save = True
 
         # Add all Data Bundles that are in the default, but not in (loaded or not) configuration
         with open(DEFAULTS_DATA_BUNDLES, "r", encoding="utf-8") as file:
@@ -671,6 +687,8 @@ def save_config() -> None:
             if not isinstance(text, str):
                 text = str(text)
 
+            if _is_old_builtin_query([name, text]):
+                continue
             normalized.append([name, text])
 
         return normalized
@@ -982,6 +1000,7 @@ def update_endpoint(old_endpoint: Sparql | None, new_endpoint: Sparql | None) ->
     # Remove an endpoint
     elif new_endpoint is None:
         old_endpoint_id = get_endpoint_identifier(old_endpoint)
+        delete_endpoint_queries(_resolve_config_path(), old_endpoint_id)
         state["endpoints"] = [
             endpoint
             for endpoint in state["endpoints"]
@@ -995,6 +1014,15 @@ def update_endpoint(old_endpoint: Sparql | None, new_endpoint: Sparql | None) ->
     # Update an endpoint
     else:
         old_endpoint_id = get_endpoint_identifier(old_endpoint)
+        new_endpoint_id = get_endpoint_identifier(new_endpoint)
+        rename_endpoint_queries(
+            _resolve_config_path(),
+            old_endpoint_id, new_endpoint_id,
+        )
+        try:
+            move_activity_scope(old_endpoint_id, None, new_endpoint_id)
+        except (OSError, ValueError) as err:
+            print(f"[entity activity] unable to move endpoint history: {err}")
         db_index = next(
             i
             for i, endpoint in enumerate(state["endpoints"])
@@ -1134,8 +1162,12 @@ def set_data_bundle(data_bundle: DataBundle | None) -> None:
     if data_bundle:
         try:
             data_bundle.load_model()
-        except (ConnectionError, Timeout):
-            deselect_bundle_after_endpoint_failure()
+        except (ConnectionError, Timeout) as err:
+            set_toast(
+                f"Could not load model for '{data_bundle.name}': endpoint temporarily unavailable. Selection preserved; retry when it responds.",
+                icon=":material/warning:",
+            )
+            print(f"[data_bundle] load_model connection failed: {err}")
         except Exception as err:
             set_toast(
                 f"Failed to load model for data bundle '{data_bundle.name}'.",
@@ -1167,6 +1199,19 @@ def update_data_bundle(old_db: DataBundle | None, new_db: DataBundle | None) -> 
 
     # Update a Data Bundle
     else:
+        if (
+            get_endpoint_identifier(old_db.endpoint)
+            == get_endpoint_identifier(new_db.endpoint)
+            and old_db.data.uri == new_db.data.uri
+            and old_db.key != new_db.key
+        ):
+            try:
+                move_activity_scope(
+                    get_endpoint_identifier(old_db.endpoint), old_db.key,
+                    get_endpoint_identifier(new_db.endpoint), new_db.key, old_db.data.uri,
+                )
+            except (OSError, ValueError) as err:
+                print(f"[entity activity] unable to move bundle history: {err}")
         db_index = next(
             i for i, db in enumerate(state["data_bundles"]) if db.key == old_db.key
         )
@@ -1246,7 +1291,7 @@ def select_default_data_bundle() -> bool:
 
 def get_sparql_queries() -> List[List[str]]:
     """
-    Retrieve the list of saved SPARQL queries from the session state.
+    Retrieve legacy shared queries from the configuration (read-only in the editor).
 
     Returns:
         List[List[str]]: A list of SPARQL queries, where each query is represented as a list of strings.
@@ -1256,6 +1301,16 @@ def get_sparql_queries() -> List[List[str]]:
         return state["sparql_queries"]
     else:
         return []
+
+
+def get_default_sparql_queries() -> List[List[str]]:
+    """Built-in, read-only exploration queries available on every endpoint."""
+    with open(DEFAULTS_SPARQL_QUERIES, encoding="utf-8") as file:
+        return safe_load(file) or []
+
+
+def get_endpoint_sparql_queries(endpoint_key: str) -> List[List[str]]:
+    return get_endpoint_queries(_resolve_config_path(), endpoint_key)
 
 
 def set_sparql_queries(queries: List[List[str]]) -> None:
@@ -1308,52 +1363,27 @@ def set_sparql_query(name: str) -> None:
     state["sparql_query"] = name
 
 
-def update_sparql_query(sq: List[str]) -> None:
+def update_sparql_query(sq: List[str], endpoint_key: str | None = None) -> None:
     """
-    Add a new SPARQL query or update an existing one in the session state and save the configuration.
+    Save a query for one endpoint in the persistent query store.
 
     Args:
         sq (List[str]): The SPARQL query to add or update, where the first element is the query name.
     """
-    # List all existing SPARQL queries
-    all_queries_names = [sq[0] for sq in state["sparql_queries"]]
-
-    # If it is a creation
-    if sq[0] not in all_queries_names:
-        state["sparql_queries"].append(sq)
-
-    # If it is an update
-    else:
-        sparql_query_index = all_queries_names.index(sq[0])
-        state["sparql_queries"][sparql_query_index] = sq
-
-    # Write to disk
-    save_config()
+    save_endpoint_query(_resolve_config_path(), endpoint_key or get_endpoint_key(), sq[0], sq[1])
 
 
-def delete_sparql_query(sq_name: str) -> None:
+def delete_sparql_query(sq_name: str, endpoint_key: str | None = None) -> None:
     """
-    Delete a SPARQL query from the session state and save the configuration.
-
-    Removes the query with the given name from the list of saved queries and
-    clears the currently selected SPARQL query, which is required for deletion.
+    Delete a query belonging to one endpoint, leaving shared queries untouched.
 
     Args:
         sq_name (str): The name of the SPARQL query to delete.
     """
-    # Remove it from list
-    state["sparql_queries"] = [sq for sq in state["sparql_queries"] if sq[0] != sq_name]
-
-    # Remove selected one.
-    # How Logre is built makes it so that when deleting a query, it HAS to be selected
-    del state["sparql_query"]
-
-    deleted_queries = set(state.get("deleted_sparql_queries", []))
-    deleted_queries.add(sq_name)
-    state["deleted_sparql_queries"] = sorted(deleted_queries)
-
-    # Write on disk
-    save_config()
+    key = endpoint_key or get_endpoint_key()
+    if not key:
+        raise ValueError("Select an endpoint before deleting a saved query")
+    delete_endpoint_query(_resolve_config_path(), key, sq_name)
 
 
 def set_last_executed_sparql_id(id: str) -> None:
@@ -1406,6 +1436,40 @@ def set_entity_uri(uri: str | None) -> None:
         uri (str): The entity URI to store.
     """
     state["entity_uri"] = uri
+
+
+def remember_viewed_entity(
+    endpoint_key: str, bundle_key: str, graph_uri: str | None,
+    uri: str, label: str,
+) -> None:
+    """Remember a card visit in the persistent, per-bundle history."""
+    persist_viewed_entity(endpoint_key, bundle_key, graph_uri, uri, label)
+
+
+def get_recently_viewed_entities(
+    endpoint_key: str, bundle_key: str, graph_uri: str | None, limit: int = 5
+) -> List[dict]:
+    return get_recent_views(endpoint_key, bundle_key, graph_uri, limit)
+
+
+def forget_viewed_entity(
+    endpoint_key: str, bundle_key: str, graph_uri: str | None, uri: str
+) -> None:
+    remove_viewed_entity(endpoint_key, bundle_key, graph_uri, uri)
+
+
+def get_dashboard_counts_revision(
+    endpoint_key: str, bundle_key: str, graph_uri: str | None
+) -> int:
+    key = get_widget_key("dashboard-counts-revision", endpoint_key, bundle_key, graph_uri)
+    return state.get(key, 0)
+
+
+def mark_dashboard_counts_dirty(
+    endpoint_key: str, bundle_key: str, graph_uri: str | None
+) -> None:
+    key = get_widget_key("dashboard-counts-revision", endpoint_key, bundle_key, graph_uri)
+    state[key] = state.get(key, 0) + 1
 
 
 ##### FIELDS #####
@@ -1677,29 +1741,34 @@ def data_table_get_page(class_uri: str) -> int:
 ##### DIALOG ENTITY CREATION #####
 
 
-def entity_creation_set_input_number(property: Property, input_number: int) -> None:
+def get_entity_form_field_key(property: Property, occurrence: int) -> str:
+    """Build a unique key for one occurrence of a property in an entity form."""
+    return f"{property.get_key()}-{occurrence}"
+
+
+def entity_creation_set_input_number(field_key: str, input_number: int) -> None:
     """
     Set the input number for a specific property during entity creation.
 
     Args:
-        property (Property): The property for which the input number is set.
+        field_key (str): The unique key for the property occurrence.
         input_number (int): The input number to store.
     """
-    key = f"entity-creation-input-number-{property.get_key()}"
+    key = f"entity-creation-input-number-{field_key}"
     state[key] = input_number
 
 
-def entity_creation_get_input_number(property: Property) -> int:
+def entity_creation_get_input_number(field_key: str) -> int:
     """
     Retrieve the input number for a specific property during entity creation.
 
     Args:
-        property (Property): The property for which the input number is retrieved.
+        field_key (str): The unique key for the property occurrence.
 
     Returns:
         int: The stored input number, or 1 if not set.
     """
-    key = f"entity-creation-input-number-{property.get_key()}"
+    key = f"entity-creation-input-number-{field_key}"
     if key in state:
         return state[key]
     else:
@@ -1709,29 +1778,29 @@ def entity_creation_get_input_number(property: Property) -> int:
 ##### DIALOG ENTITY EDITION #####
 
 
-def entity_edition_set_input_number(property: Property, input_number: int) -> None:
+def entity_edition_set_input_number(field_key: str, input_number: int) -> None:
     """
     Set the input number for a specific property during entity edition.
 
     Args:
-        property (Property): The property for which the input number is set.
+        field_key (str): The unique key for the property occurrence.
         input_number (int): The input number to store.
     """
-    key = f"entity-edition-input-number-{property.get_key()}"
+    key = f"entity-edition-input-number-{field_key}"
     state[key] = input_number
 
 
-def entity_edition_get_input_number(property: Property) -> int:
+def entity_edition_get_input_number(field_key: str) -> int:
     """
     Retrieve the input number for a specific property during entity edition.
 
     Args:
-        property (Property): The property for which the input number is retrieved.
+        field_key (str): The unique key for the property occurrence.
 
     Returns:
         int: The stored input number, or 0 if not set.
     """
-    key = f"entity-edition-input-number-{property.get_key()}"
+    key = f"entity-edition-input-number-{field_key}"
     if key in state:
         return state[key]
     else:

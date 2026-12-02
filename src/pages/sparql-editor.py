@@ -8,6 +8,8 @@ from components.menu import menu
 from components.help import help_text
 from lib import state
 from lib.errors import get_HTTP_ERROR_message
+from lib.utils import get_widget_key
+from lib.sparql_query_store import freeze_query_prefixes
 from dialogs.confirmation import dialog_confirmation
 from dialogs.query_name import dialog_query_name
 
@@ -17,6 +19,9 @@ RESULT_TABLE_KEY = "sparql-editor-result-table"
 RESULT_TEXT_KEY = "sparql-editor-result-text"
 EDITOR_SELECTED_BY_ENDPOINT_KEY = "sparql-editor-selected-query-by-endpoint"
 EDITOR_DRAFTS_BY_ENDPOINT_KEY = "sparql-editor-drafts-by-endpoint"
+EDITOR_SELECTION_REVISION_KEY = "sparql-editor-selection-revision"
+EDITOR_CODE_REVISIONS_BY_ENDPOINT_KEY = "sparql-editor-code-revisions-by-endpoint"
+RESULT_SCOPE_KEY = "sparql-editor-result-scope"
 
 
 def _normalize_binding_value(value):
@@ -50,8 +55,6 @@ menu()
 
 try:
     # From state
-    sparql_queries = state.get_sparql_queries()
-    sparql_query_name = state.get_sparql_query()
     endpoint = state.get_endpoint()
     data_bundle = state.get_data_bundle()
 
@@ -74,7 +77,6 @@ try:
         st.markdown("")
 
         endpoint_key = state.get_endpoint_key() or endpoint.name
-        endpoint_widget_suffix = endpoint_key
 
         selected_by_endpoint = st.session_state.get(EDITOR_SELECTED_BY_ENDPOINT_KEY)
         if not isinstance(selected_by_endpoint, dict):
@@ -91,71 +93,79 @@ try:
             endpoint_drafts = {}
             drafts_by_endpoint[endpoint_key] = endpoint_drafts
 
-        sparql_queries_names = [sq[0] for sq in sparql_queries]
-        sparql_queries_by_name = {
-            sq[0]: sq[1]
-            for sq in sparql_queries
-            if isinstance(sq, list) and len(sq) >= 2
+        templates = {
+            ("template", name): text for name, text in state.get_default_sparql_queries()
         }
-
-        if not sparql_queries_names:
-            st.warning("No SPARQL query is available.")
-            st.stop()
-
+        shared = {
+            ("shared", name): text for name, text in state.get_sparql_queries()
+            if ("template", name) not in templates or templates[("template", name)] != text
+        }
+        saved = {
+            ("endpoint", name): text
+            for name, text in state.get_endpoint_sparql_queries(endpoint_key)
+        }
+        query_texts = {**templates, **shared, **saved}
+        options = list(query_texts)
         selected_for_endpoint = selected_by_endpoint.get(endpoint_key)
-        if selected_for_endpoint not in sparql_queries_names:
-            if sparql_query_name in sparql_queries_names:
-                selected_for_endpoint = sparql_query_name
-            else:
-                selected_for_endpoint = sparql_queries_names[0]
+        if selected_for_endpoint not in query_texts:
+            selected_for_endpoint = options[0] if options else None
             selected_by_endpoint[endpoint_key] = selected_for_endpoint
 
-        index = sparql_queries_names.index(selected_for_endpoint)
-        selectbox_key = f"sparql-editor-query-select-{endpoint_widget_suffix}"
-        if st.session_state.get(selectbox_key) not in sparql_queries_names:
+        revisions = st.session_state.setdefault(EDITOR_SELECTION_REVISION_KEY, {})
+        selectbox_key = get_widget_key(
+            "sparql-editor", endpoint_key, "query-select", revisions.get(endpoint_key, 0)
+        )
+        if st.session_state.get(selectbox_key) not in options:
             st.session_state.pop(selectbox_key, None)
 
         # Allow user to change the selected queries
         with st.container(horizontal=True, vertical_alignment="bottom"):
-            sparql_query_name = st.selectbox(
+            selected_query = st.selectbox(
                 "SPARQL query",
-                options=sparql_queries_names,
-                index=index,
+                options=options,
+                index=options.index(selected_for_endpoint) if selected_for_endpoint else None,
                 key=selectbox_key,
                 width=300,
                 help=help_text("sparql_editor.saved_query"),
+                format_func=lambda option: f"{option[1]} · {option[0].title()}",
             )
-            selected_by_endpoint[endpoint_key] = sparql_query_name
-            state.set_sparql_query(sparql_query_name)
+            selected_by_endpoint[endpoint_key] = selected_query
 
-            # And have a delete button for this query
-            if st.button("", icon=":material/delete:", type="tertiary"):
+            # Shared queries and built-in examples are read-only.
+            if selected_query and selected_query[0] == "endpoint" and st.button(
+                "", icon=":material/delete:", type="tertiary",
+                key=get_widget_key("sparql-editor", endpoint_key, "delete", selected_query),
+            ):
 
-                def callback_delete_query(sq_name: str) -> None:
-                    for ep_key, selected_name in list(selected_by_endpoint.items()):
-                        if selected_name == sq_name:
-                            del selected_by_endpoint[ep_key]
-
-                    for drafts in drafts_by_endpoint.values():
-                        if isinstance(drafts, dict) and sq_name in drafts:
-                            del drafts[sq_name]
-
-                    state.delete_sparql_query(sq_name)
+                def callback_delete_query(sq_name: str, ep_key: str) -> None:
+                    state.delete_sparql_query(sq_name, ep_key)
+                    selected_by_endpoint.pop(ep_key, None)
+                    drafts_by_endpoint.get(ep_key, {}).pop(("endpoint", sq_name), None)
+                    revisions[ep_key] = revisions.get(ep_key, 0) + 1
                     state.set_toast("Query removed", icon=":material/delete:")
 
                 dialog_confirmation(
-                    f"You are about to delete the query *{sparql_query_name}*.",
+                    f"You are about to delete the query *{selected_query[1]}* from this endpoint.",
                     callback=callback_delete_query,
-                    sq_name=sparql_query_name,
+                    sq_name=selected_query[1], ep_key=endpoint_key,
                 )
 
-        sparql_query_content = sparql_queries_by_name.get(sparql_query_name, "")
-        if sparql_query_name not in endpoint_drafts:
-            endpoint_drafts[sparql_query_name] = sparql_query_content
+        sparql_query_content = query_texts.get(selected_query, "")
+        draft = endpoint_drafts.get(selected_query)
+        if not isinstance(draft, dict) or (
+            draft["source"] != sparql_query_content
+            and draft["text"] == draft["source"]
+        ):
+            draft = {"source": sparql_query_content, "text": sparql_query_content}
+            endpoint_drafts[selected_query] = draft
 
-        editor_content = endpoint_drafts.get(sparql_query_name, sparql_query_content)
-        editor_widget_key = (
-            f"sparql-editor-code-{endpoint_widget_suffix}-{sparql_query_name or 'none'}"
+        editor_content = draft["text"]
+        code_revisions = st.session_state.setdefault(
+            EDITOR_CODE_REVISIONS_BY_ENDPOINT_KEY, {}
+        ).setdefault(endpoint_key, {})
+        editor_widget_key = get_widget_key(
+            "sparql-editor", endpoint_key, selected_query,
+            code_revisions.get(selected_query, 0),
         )
 
         if not data_bundle:
@@ -181,6 +191,7 @@ try:
         editor = code_editor(
             lang="sparql",
             code=editor_content,
+            response_mode=["debounce", "blur"],
             height="400px",
             buttons=[
                 {
@@ -194,8 +205,29 @@ try:
             key=editor_widget_key,
         )
 
-        if editor and isinstance(editor, dict) and "text" in editor:
-            endpoint_drafts[sparql_query_name] = editor["text"]
+        if (
+            isinstance(editor, dict) and isinstance(editor.get("text"), str)
+            and editor.get("type") not in (None, "")
+            and (editor["text"] or not editor_content.strip())
+        ):
+            draft["text"] = editor["text"]
+
+        if st.session_state.get(RESULT_SCOPE_KEY) != (endpoint_key, selected_query):
+            for key in (RESULT_KIND_KEY, RESULT_TABLE_KEY, RESULT_TEXT_KEY):
+                st.session_state.pop(key, None)
+            st.session_state[RESULT_SCOPE_KEY] = (endpoint_key, selected_query)
+
+        st.button(
+            "Save query", icon=":material/save:", disabled=not draft["text"].strip(),
+            on_click=dialog_query_name,
+            kwargs={
+                "query_text": freeze_query_prefixes(draft["text"], prefixes),
+                "endpoint_key": endpoint_key,
+                "initial_name": selected_query[1] if selected_query else "",
+                "editing_endpoint_query": bool(selected_query and selected_query[0] == "endpoint"),
+                "source_query": selected_query,
+            },
+        )
 
         st.write("")
 
@@ -208,7 +240,7 @@ try:
             != state.get_last_executed_sparql_id()
         ):
             # Run the query
-            result = endpoint.run(endpoint_drafts.get(sparql_query_name, ""), prefixes)
+            result = endpoint.run(draft["text"], prefixes)
             state.set_last_executed_sparql_id(f"{endpoint_key}:{editor['id']}")
 
             # If there is a result
@@ -248,19 +280,13 @@ try:
                 st.markdown("### Response", width="content")
                 comment_place = st.empty()
 
-            # Options buttons: download and save query
+            # Options buttons: download response
             with option_line.container(
                 horizontal=True,
                 horizontal_alignment="right",
                 vertical_alignment="bottom",
             ):
                 download_btn_place = st.empty()
-                st.button(
-                    "Save query",
-                    icon=":material/reorder:",
-                    on_click=dialog_query_name,
-                    kwargs={"query_text": endpoint_drafts.get(sparql_query_name, "")},
-                )
 
             if result_kind == "table":
                 rows = st.session_state.get(RESULT_TABLE_KEY, [])
@@ -290,6 +316,5 @@ except HTTPError as err:
     st.error(message)
     print(message.replace("\n\n", "\n"))
 
-except (ConnectionError, Timeout):
-    state.deselect_bundle_after_endpoint_failure()
-    st.rerun()
+except (ConnectionError, Timeout) as err:
+    st.error(f"Endpoint temporarily unavailable. Data Bundle selection preserved. {err}")

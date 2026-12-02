@@ -28,23 +28,4 @@ endpoints:
     password: ""
 default_data_bundle: local-rdf4j-repository
 version: "2.1"
-sparql_queries:
-  - - Default
-    - |
-        SELECT *
-        WHERE {
-            ?s ?p ?o .
-        }
-        LIMIT 10
-  - - List graphs
-    - |
-        SELECT ?graph_uri (COUNT(*) AS ?triples_count)
-        WHERE {
-          GRAPH ?graph_uri {
-              ?s ?p ?o
-          }
-        }
-        GROUP BY ?graph_uri
-        ORDER BY DESC(?triples_count)
-  - - Delete all data
-    - CLEAR ALL
+sparql_queries: []

@@ -27,7 +27,7 @@ Logre is a Streamlit-based client that connects to existing SPARQL endpoints (Je
 - The sidebar is injected by `components.menu.menu()` on most pages. It exposes navigation, data bundle selection, and contextual actions (find/create entity dialogs) that rely on the global state module.
 
 ### State, configuration, and persistence
-- `lib/state.py` wraps Streamlit's `session_state`. It memoizes the application version (`VERSION` file), loads YAML configuration from `logre-config.yaml` (or the bundled template in `docker/logre-config.yml`), and writes updates back to disk when prefixes, bundles, or saved queries change.
+- `lib/state.py` wraps Streamlit's `session_state`. It memoizes the application version (`VERSION` file), loads YAML configuration from `logre-config.yaml` (or the bundled template in `docker/logre-config.yml`), and writes prefix and bundle updates to disk. Endpoint-specific saved queries use `sparql-queries.yaml` alongside that configuration file.
 - The config location is resolved via `LOGRE_CONFIG_PATH` (highest priority), `LOGRE_CONFIG_HOME`, or OS-specific defaults (Linux `~/.config/logre/`, macOS `~/Library/Application Support/Logre/`, Windows `%APPDATA%\Logre\`).
 - Endpoint credentials and URLs may reference environment variables using `${VAR}` placeholders so secrets can live in `.env` or the environment.
 - Configuration drives:
@@ -84,6 +84,7 @@ Logre is a Streamlit-based client that connects to existing SPARQL endpoints (Je
 - The page links to documentation anchors so admins understand how prefixes and bundles influence the rest of the UI.
 
 ### Entity experiences
+- **Dashboard** (`dashboard.py`): Shows the active endpoint and bundle, three boxed metrics (typed entities, represented classes and triples) cached for 120 seconds per endpoint and graph, and two matching exploration buttons. Up to five recent writes through Logre's creation/edit forms and five visited cards are kept in `entity-activity.json` and `entity-views.json` beside the configuration file. Changes made through SPARQL queries or directly in the triple store are not tracked.
 - **Entity Card** (`entity-card.py`): Central place to inspect an entity through the lens of the data model. Outgoing/incoming properties are fetched with pagination, and each section shows values, quick links, info dialogs, and per-property pagination. Buttons open the raw triple view, visualization, edit, or delete dialogs. Deleting removes all statements involving the entity (`data_bundle.delete('data', ...)`) and clears the entity from session state.
 - **Raw Triples** (`entity-triples.py`): Displays basic statements (type, label, comment) plus all outgoing/incoming triples as clickable URIs. Useful when the card layout hides certain predicates or when debugging literal values.
 - **Visualization** (`entity-chart.py`): Builds an interactive graph (PyVis/NetworkX) seeded with the current entity. Users can choose which properties to skip and expand nodes for incoming/outgoing paths. The chart automatically fetches additional statements through `state.entity_chart_*` helpers and shows per-node checkboxes to expand the graph further. Generated HTML is embedded directly in Streamlit.
@@ -93,7 +94,7 @@ Logre is a Streamlit-based client that connects to existing SPARQL endpoints (Je
 
 ### SPARQL Editor (`sparql-editor.py`)
 - Code editor widget (via the `code_editor` component) with syntax highlighting and a Run button.
-- Saved queries live in the configuration. Users pick one, edit it inline, run it, and optionally save a new version using `dialogs.query_name`.
+- Built-in examples and legacy queries from the configuration are shared and read-only. New queries live in `sparql-queries.yaml`, scoped to the selected endpoint. Users can edit, run, and save a query without running it first using `dialogs.query_name`.
 - Results render as a DataFrame with CSV download if the endpoint returns tabular data; otherwise the raw payload (e.g., Turtle) is displayed. Non-select queries (INSERT/DELETE) trigger a toast.
 - The UI tracks the last execution ID to prevent duplicate submissions when Streamlit reruns.
 

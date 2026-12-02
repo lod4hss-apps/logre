@@ -94,9 +94,9 @@ def dialog_data_bundle_form(db: DataBundle = None) -> None:
             if err.response.status_code == 400:
                 message += f"\n\n{err.response.text}"
             raise Exception(message)
-        except (ConnectionError, Timeout):
-            state.deselect_bundle_after_endpoint_failure()
-            st.rerun()
+        except (ConnectionError, Timeout) as err:
+            st.error(f"Endpoint temporarily unavailable. {err}")
+            return
 
         st.markdown(f"> *Default graph*")
         for graph in graphs:
