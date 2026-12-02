@@ -4,6 +4,7 @@ from requests.exceptions import ConnectionError, HTTPError, Timeout
 import lib.state as state
 from lib.errors import get_HTTP_ERROR_message
 from lib.utils import generate_uri
+from lib.entity_activity import record_entity_write
 from graphly.schema import Resource
 
 
@@ -201,7 +202,27 @@ def dialog_entity_creation() -> None:
                     st.error(f"Unable to create the entity: {err}")
                     return
 
-                state.set_toast('Entity created', ':material/save:')
+                state.mark_dashboard_counts_dirty(
+                    state.get_endpoint_key(), data_bundle.key, data_bundle.data.uri
+                )
+                label = next(
+                    (
+                        str(obj) for subject, predicate, obj in triples
+                        if subject == entity_uri and predicate == data_bundle.model.label_property
+                    ),
+                    entity_uri,
+                )
+                try:
+                    record_entity_write(
+                        state.get_endpoint_key(), data_bundle.key, data_bundle.data.uri,
+                        entity_uri, label, "created",
+                    )
+                    state.set_toast('Entity created', ':material/save:')
+                except (OSError, ValueError) as err:
+                    state.set_toast(
+                        f"Entity created, but recent activity could not be saved: {err}",
+                        ':material/warning:',
+                    )
                 # And then, open it
                 state.set_entity_uri(entity_uri)
                 st.switch_page("pages/entity-card.py")

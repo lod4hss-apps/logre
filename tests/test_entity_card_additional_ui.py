@@ -55,6 +55,7 @@ class TestAdditionalInformationUI(unittest.TestCase):
 
         bundle = SimpleNamespace(
             key="example", prefixes=SimpleNamespace(lengthen=lambda uri: uri),
+            data=SimpleNamespace(uri="http://example.org/data"),
             model=SimpleNamespace(
                 type_property="http://example.org/type",
                 label_property="http://example.org/label",
@@ -84,6 +85,7 @@ class TestAdditionalInformationUI(unittest.TestCase):
         with (
             patch("components.init.init"),
             patch("components.menu.menu"),
+            patch("lib.entity_activity.refresh_entity_label"),
             patch("lib.state.get_data_bundle", return_value=bundle),
             patch("lib.state.get_entity_uri", return_value=entity.uri),
             patch("lib.state.get_endpoint_key", return_value="remote"),

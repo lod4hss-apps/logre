@@ -10,6 +10,7 @@ from lib.utils import get_max_length_text, get_short_uri_with_tail, get_widget_k
 from dialogs.triple_info import dialog_triple_info
 from dialogs.entity_edition import dialog_entity_edition
 from dialogs.confirmation import dialog_confirmation
+from lib.entity_activity import forget_entity, refresh_entity_label
 
 # Page parameters
 PAGINATION_LENGTH = 5
@@ -32,6 +33,17 @@ else:
     entity = data_bundle.get_entity_basics(entity_uri)
     entity_class = data_bundle.model.find_class(entity.class_uri)
     endpoint_key = state.get_endpoint_key()
+    try:
+        state.remember_viewed_entity(
+            endpoint_key, data_bundle.key, data_bundle.data.uri,
+            entity.uri, entity.get_text(),
+        )
+        refresh_entity_label(
+            endpoint_key, data_bundle.key, data_bundle.data.uri,
+            entity.uri, entity.get_text(),
+        )
+    except (OSError, ValueError) as err:
+        print(f"[entity activity] unable to update display label: {err}")
 
     def get_internal_entity_url(uri: str) -> str:
         endpoint_qs = f"&endpoint={quote_plus(endpoint_key)}" if endpoint_key else ""
@@ -334,6 +346,13 @@ else:
                 data_bundle.data.delete(
                     ("?s", "?p", entity_uri)
                 )  # Delete all incomings
+                state.mark_dashboard_counts_dirty(
+                    endpoint_key, data_bundle.key, data_bundle.data.uri
+                )
+                try:
+                    forget_entity(endpoint_key, data_bundle.key, data_bundle.data.uri, entity_uri)
+                except (OSError, ValueError) as err:
+                    print(f"[entity activity] unable to remove deleted entity: {err}")
                 state.set_entity_uri(None)
                 st.rerun()
 

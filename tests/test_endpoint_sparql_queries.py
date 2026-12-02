@@ -47,7 +47,7 @@ class TestEndpointSparqlQueries(unittest.TestCase):
             config = Path(directory) / "logre-config.yaml"
             with patch.object(state, "_resolve_config_path", return_value=config):
                 state.update_sparql_query(["Own", "SELECT * WHERE {}"], "old")
-                with patch.object(state, "state", {"endpoints": [SimpleNamespace(name="old")]}), patch.object(state, "save_config"):
+                with patch.object(state, "state", {"endpoints": [SimpleNamespace(name="old")]}), patch.object(state, "save_config"), patch.object(state, "move_activity_scope"):
                     state.update_endpoint(
                         SimpleNamespace(name="old"), SimpleNamespace(name="new")
                     )

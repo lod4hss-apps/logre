@@ -20,6 +20,13 @@ from lib.sparql_query_store import (
     delete_endpoint_queries,
     rename_endpoint_queries,
 )
+from lib.entity_activity import (
+    move_activity_scope,
+    remember_viewed_entity as persist_viewed_entity,
+    get_recent_views,
+    forget_viewed_entity as remove_viewed_entity,
+)
+from lib.utils import get_widget_key
 
 
 ##### PATHS #####
@@ -1006,12 +1013,16 @@ def update_endpoint(old_endpoint: Sparql | None, new_endpoint: Sparql | None) ->
 
     # Update an endpoint
     else:
+        old_endpoint_id = get_endpoint_identifier(old_endpoint)
+        new_endpoint_id = get_endpoint_identifier(new_endpoint)
         rename_endpoint_queries(
             _resolve_config_path(),
-            get_endpoint_identifier(old_endpoint),
-            get_endpoint_identifier(new_endpoint),
+            old_endpoint_id, new_endpoint_id,
         )
-        old_endpoint_id = get_endpoint_identifier(old_endpoint)
+        try:
+            move_activity_scope(old_endpoint_id, None, new_endpoint_id)
+        except (OSError, ValueError) as err:
+            print(f"[entity activity] unable to move endpoint history: {err}")
         db_index = next(
             i
             for i, endpoint in enumerate(state["endpoints"])
@@ -1188,6 +1199,19 @@ def update_data_bundle(old_db: DataBundle | None, new_db: DataBundle | None) -> 
 
     # Update a Data Bundle
     else:
+        if (
+            get_endpoint_identifier(old_db.endpoint)
+            == get_endpoint_identifier(new_db.endpoint)
+            and old_db.data.uri == new_db.data.uri
+            and old_db.key != new_db.key
+        ):
+            try:
+                move_activity_scope(
+                    get_endpoint_identifier(old_db.endpoint), old_db.key,
+                    get_endpoint_identifier(new_db.endpoint), new_db.key, old_db.data.uri,
+                )
+            except (OSError, ValueError) as err:
+                print(f"[entity activity] unable to move bundle history: {err}")
         db_index = next(
             i for i, db in enumerate(state["data_bundles"]) if db.key == old_db.key
         )
@@ -1412,6 +1436,40 @@ def set_entity_uri(uri: str | None) -> None:
         uri (str): The entity URI to store.
     """
     state["entity_uri"] = uri
+
+
+def remember_viewed_entity(
+    endpoint_key: str, bundle_key: str, graph_uri: str | None,
+    uri: str, label: str,
+) -> None:
+    """Remember a card visit in the persistent, per-bundle history."""
+    persist_viewed_entity(endpoint_key, bundle_key, graph_uri, uri, label)
+
+
+def get_recently_viewed_entities(
+    endpoint_key: str, bundle_key: str, graph_uri: str | None, limit: int = 5
+) -> List[dict]:
+    return get_recent_views(endpoint_key, bundle_key, graph_uri, limit)
+
+
+def forget_viewed_entity(
+    endpoint_key: str, bundle_key: str, graph_uri: str | None, uri: str
+) -> None:
+    remove_viewed_entity(endpoint_key, bundle_key, graph_uri, uri)
+
+
+def get_dashboard_counts_revision(
+    endpoint_key: str, bundle_key: str, graph_uri: str | None
+) -> int:
+    key = get_widget_key("dashboard-counts-revision", endpoint_key, bundle_key, graph_uri)
+    return state.get(key, 0)
+
+
+def mark_dashboard_counts_dirty(
+    endpoint_key: str, bundle_key: str, graph_uri: str | None
+) -> None:
+    key = get_widget_key("dashboard-counts-revision", endpoint_key, bundle_key, graph_uri)
+    state[key] = state.get(key, 0) + 1
 
 
 ##### FIELDS #####
